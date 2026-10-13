@@ -2,10 +2,10 @@ mapping:
   nodes:
   - !Storage
     component: MainMemory
-    tensors: [I, B, WA, WB]
+    tensors: [T0, T2, W0, W1]
   - !Storage
     component: GlobalBuffer
-    tensors: [WA, WB]
+    tensors: [W0, W1]
   - !Temporal
     rank_variable: m
     tile_shape: 1
@@ -15,47 +15,47 @@ mapping:
       nodes:
       - !Storage
         component: GlobalBuffer
-        tensors: [I, A]
+        tensors: [T0, T1]
       - !Spatial
-        rank_variable: nI
+        rank_variable: n0
         tile_shape: {{ MAC_TILE }}
         component: Scratchpad
         name: X
       - !Storage
         component: Scratchpad
-        tensors: [I, A, WA]
+        tensors: [T0, T1, W0]
       - !Temporal
-        rank_variable: nA
+        rank_variable: n1
         tile_shape: 1
       - !Spatial
-        rank_variable: nI
+        rank_variable: n0
         tile_shape: 1
         component: MAC
         name: X
       - !Compute
-        einsum: MatmulA
+        einsum: Matmul0
         component: MAC
     - !Nested
       nodes:
       - !Storage
         component: GlobalBuffer
-        tensors: [A, B]
+        tensors: [T1, T2]
       - !Spatial
-        rank_variable: nA
+        rank_variable: n1
         tile_shape: {{ MAC_TILE }}
         component: Scratchpad
         name: X
       - !Storage
         component: Scratchpad
-        tensors: [A, B, WB]
+        tensors: [T1, T2, W1]
       - !Temporal
-        rank_variable: nB
+        rank_variable: n2
         tile_shape: 1
       - !Spatial
-        rank_variable: nA
+        rank_variable: n1
         tile_shape: 1
         component: MAC
         name: X
       - !Compute
-        einsum: MatmulB
+        einsum: Matmul1
         component: MAC

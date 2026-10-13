@@ -76,7 +76,7 @@ def test_finish_uses_requested_objectives_and_resources(
     assert mapping.use_simplified_objectives is None
     assert {c for c in mapping.data if c.startswith("Total<SEP>")} == objectives
     assert not any(c.startswith("fused_loop<SEP>") for c in mapping.data)
-    assert mapping.data[reservation2col("GB", -1)].tolist() == [
+    assert mapping.data[reservation2col("GB", -1, left=True)].tolist() == [
         columns[resource][p] for p in positions
     ]
     for column in objectives:

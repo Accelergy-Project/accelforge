@@ -335,7 +335,8 @@ class TestModelAllToAll(TestCase):
                 "M_TILE": M_TILE,
             },
         )
-        spec.model._use_new_latency_model = True
+        spec.model._share_resource_latency_above_splits = True
+        spec.model._include_wind_up_latency = True
         result = spec.evaluate_mapping()
 
         # --- MacArray: all-to-all switch ---------------------------------

@@ -13,6 +13,7 @@ from accelforge.mapper.FFM._pareto_df.df_convention import (
     complatency2col,
     make_fused_loop_col,
     reservation2col,
+    total_latency2col,
 )
 from accelforge.util import fzs
 
@@ -77,7 +78,7 @@ def test_greedy_product_folds_shared_busy_time_and_both_windups():
     mapping = pmapping(
         {
             ENERGY: [1.0, 2.0],
-            LATENCY: [1e-6, 4e-6],
+            total_latency2col(0): [1e-6, 4e-6],
             complatency2col("Compute", 0): [10e-6, 4e-6],
             commlatency2col("descent", 0): [3e-6, 1e-6],
             commlatency2col("ascent", 0): [2e-6, 1e-6],
@@ -106,7 +107,7 @@ def test_simplified_objectives_respect_requested_metrics(metrics, positions):
     columns = {}
     if metrics.includes_latency():
         columns = {
-            LATENCY: [1e-6, 4e-6],
+            total_latency2col(0): [1e-6, 4e-6],
             complatency2col("Compute", 0): [10e-6, 4e-6],
             commlatency2col("descent", 0): [3e-6, 1e-6],
             commlatency2col("ascent", 0): [2e-6, 1e-6],
