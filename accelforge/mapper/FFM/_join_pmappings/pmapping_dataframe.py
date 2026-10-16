@@ -140,6 +140,7 @@ class PmappingDataframe:
         next_shared_loop_index: int = None,
         excess_resource_tolerance: float = 0,
         use_simplified_objectives: Metrics | None = None,
+        compatibility: Compatibility | None = None,
     ):
         self._data: pd.DataFrame = reduce_precision(data)
         self._prev_free_to_loop_index = None
@@ -148,6 +149,7 @@ class PmappingDataframe:
         self.drop_valid_reservations: bool = drop_valid_reservations
         self.excess_resource_tolerance: float = excess_resource_tolerance
         self.use_simplified_objectives = use_simplified_objectives
+        self.compatibility = compatibility
         self.ignored_resources = ignored_resources
 
         if next_shared_loop_index is not None:
@@ -1070,6 +1072,7 @@ class PmappingDataframe:
             ignored_resources=self.ignored_resources,
             drop_valid_reservations=self.drop_valid_reservations,
             use_simplified_objectives=self.use_simplified_objectives,
+            compatibility=compatibility_joined,
         )
         # Remove tensors that were allocated in both branches and got added
         # together.
@@ -1264,6 +1267,7 @@ class PmappingDataframe:
             ignored_resources=next(iter(paretos)).ignored_resources,
             drop_valid_reservations=next(iter(paretos)).drop_valid_reservations,
             use_simplified_objectives=paretos[0].use_simplified_objectives,
+            compatibility=paretos[0].compatibility,
         )
         return p
 
@@ -1281,6 +1285,7 @@ class PmappingDataframe:
             ignored_resources=self.ignored_resources,
             drop_valid_reservations=self.drop_valid_reservations,
             use_simplified_objectives=self.use_simplified_objectives,
+            compatibility=self.compatibility,
         )
         args.update(kwargs)
         return PmappingDataframe(**args)
