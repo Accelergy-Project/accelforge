@@ -263,7 +263,11 @@ def _projection_factory(projection: dict | list):
     return projection
 
 
-def _parse_einsum_entry(einsum_entry: dict) -> dict:
+def _parse_einsum_entry(einsum_entry: "str | dict | Einsum") -> dict:
+    if isinstance(einsum_entry, str):
+        einsum_entry = {"einsum": einsum_entry}
+    elif isinstance(einsum_entry, Einsum):
+        einsum_entry = einsum_entry.model_dump()
     if not isinstance(einsum_entry, dict):
         raise ValueError(
             f"workload.einsums entries must be dicts, strings, or Einsum objects. "
@@ -919,22 +923,13 @@ class Workload(EvalableModel):
     def __init__(self, **data):
         if "einsums" in data and data["einsums"]:
             flattened = []
-            to_flatten = list(reversed(data["einsums"]))
-            while to_flatten:
-                e = to_flatten.pop()
+            for e in data["einsums"]:
                 if isinstance(e, list):
-                    to_flatten.extend(reversed(e))
+                    flattened.extend(e)
                 else:
                     flattened.append(e)
 
-            processed_einsums = []
-            for einsum_entry in flattened:
-                if isinstance(einsum_entry, str):
-                    einsum_entry = {"einsum": einsum_entry}
-                elif isinstance(einsum_entry, Einsum):
-                    einsum_entry = einsum_entry.model_dump()
-                processed_einsums.append(_parse_einsum_entry(einsum_entry))
-            data["einsums"] = processed_einsums
+            data["einsums"] = [_parse_einsum_entry(e) for e in flattened]
 
         super().__init__(**data)
 
