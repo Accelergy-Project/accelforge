@@ -11,7 +11,8 @@ Tutorial Content
 
 The tutorial includes six main sections. The first five sections cover the design space
 explored by AccelForge. The final section concludes with demonstrations of design space
-exploration and co-design using AccelForge.
+exploration and co-design using AccelForge. Links to the tutorial are provided in each
+section. 
 
 Workload: Expressing Tensor Algebra Workloads with Einsums
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
@@ -25,6 +26,8 @@ algebra workloads. The Einsum notation decouples what computations are performed
 how accelerators execute them, and lets you concisely describe tensor algebra workload
 computations (including LLMs) in just a handful of lines. Finally, we describe how one
 may transform Einsums to realize new optimizations (e.g., FlashAttention).
+
+:download:`Slides <../_static/tutorial_slides/01-Introduction.pdf>`
 
 Mapping: Expressing Mappings with LoopTrees
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
@@ -43,6 +46,8 @@ movement, memory usage, and parallelism. We then look at state-of-the-art mappin
 analyze their tradeoffs using LoopTrees, and show how to increase their performance by
 leveraging what we've learned.
 
+:download:`Slides <../_static/tutorial_slides/02-looptree.pdf>`
+
 Mapping: Finding Optimal Mappings with TCM and FFM
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 
@@ -57,6 +62,9 @@ This section shows you how to use these mappers to generate optimal mappings giv
 wide range of workload and architectures. We then give a deep dive to show how TCM and
 FFM quickly find these mappings, then show how to use these mappers to improve
 accelerator performance over human-expert-optimized mappings.
+
+:download:`Slides (part 1) <../_static/tutorial_slides/03-01-turbo_charged_mapper.pdf>`
+:download:`Slides (part 2) <../_static/tutorial_slides/03-02-ffm.pdf>`
 
 Components: Building and Incorporating Components with HWComponents
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
