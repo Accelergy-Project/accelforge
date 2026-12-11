@@ -34,7 +34,7 @@ from pydantic import ConfigDict, Discriminator, Tag, computed_field
 import sympy
 
 from accelforge.frontend.arch._flattened_arch import FlattenedArch
-from accelforge.frontend.workload import RankVariable, TensorName, Workload
+from accelforge.frontend.workload import RankVariable, TensorName, Einsum
 from accelforge.frontend.renames import EinsumName, TensorName
 from accelforge.util._basetypes import (
     # Parsing helpers for the input files.
@@ -1349,14 +1349,17 @@ class Nested(MappingNodeWithChildren):
     def _get_single_tensor_mapping(
         self,
         tensor_name: TensorName,
+        einsum: Einsum,
         flattened_arch: FlattenedArch,
-        tensor_rank_variables: set[str],
-        workload: Workload,
     ) -> Self:
         """
         Ctrl-F for CONTIGUOUS_ITERATION_SPACE_DISCUSSION
 
         Returns this Nested node with only the nodes associated with the given tensor.
+
+        If `tensor_name` is None, then the mapping is stripped of all TensorHolder or
+        Reservation, leaving only Loop and Compute. This mapping is used to calculate
+        the number of computes.
 
         Includes loops and compute nodes, plus any tensor holders and reservations that
         are associated with the given tensor.
@@ -1438,6 +1441,12 @@ class Nested(MappingNodeWithChildren):
 
         TODO: Mapper then also needs explore swapping temporal/spatial loops
         """
+        assert isinstance(self.nodes[-1], Compute), "mapping must be for one Einsum!"
+        if tensor_name is not None:
+            tensor_rank_variables = einsum.tensor2rank_variables[tensor_name]
+        else:
+            tensor_rank_variables = oset.union(*einsum.tensor2rank_variables.values())
+
         spatials = [n for n in self.nodes if isinstance(n, Spatial)]
         tensor_holders = [
             n for n in self.nodes if isinstance(n, (TensorHolder, Compute))
@@ -1478,8 +1487,7 @@ class Nested(MappingNodeWithChildren):
 
         mapping.extend(spatials)
 
-        einsum_name = mapping[-1].einsum
-        simple_rank_variables = workload.einsums[einsum_name]._simple_rank_variables
+        simple_rank_variables = einsum._simple_rank_variables
 
         # Check that spatials are always above their respective fanouts
         for i, node in enumerate(mapping):
@@ -1543,15 +1551,14 @@ class Nested(MappingNodeWithChildren):
                 continue
             if node1.rank_variable in simple_rank_variables:
                 continue
-            s = """
+            s = inspect.cleandoc("""
             In the given mapping, there exists (potentially with other nodes in
             between) a spatial loop above a temporal loop above a storage node,
             where the loops index into the same indexing expression, and the storage
             node is not fanned out by the spatial loop. This is not allowed.
 
             Mapping:
-            """
-            s = s.replace("                ", "")
+            """)
 
             to_add = []
             for n in self.nodes:

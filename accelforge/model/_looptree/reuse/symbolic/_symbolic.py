@@ -233,15 +233,12 @@ def analyze_reuse_and_add_reservations_to_mapping(
     precomputed_iterations = {}
 
     tensor2mapping = {}
+    # tensor None is used to initialize compute stats
     for tensor in [None] + sorted(tensors):
-        rvs = einsum.tensor2rank_variables.get(
-            tensor, oset.union(*einsum.tensor2rank_variables.values())
-        )
         cur_mapping = mapping._get_single_tensor_mapping(
             tensor,
+            einsum,
             job.flattened_arch,
-            tensor_rank_variables=rvs,
-            workload=job.spec_one_einsum.workload,
         )
         info = AnalysisInfo(
             mapping=cur_mapping.nodes,
@@ -297,9 +294,8 @@ def analyze_reuse_and_add_reservations_to_mapping(
         for t in workload.einsums[einsum_name].tensor_names:
             tensor2mapping[t] = job.mapping._get_single_tensor_mapping(
                 t,
+                einsum,
                 job.flattened_arch,
-                tensor_rank_variables=einsum.tensor2rank_variables[t],
-                workload=job.spec_one_einsum.workload,
             )
 
     result.symbols = symbols
