@@ -160,7 +160,7 @@ def drop_more_fused_pmappings_that_are_worse(
     # Farther from compute = earlier in the flattened architecture
     memory2index = {}
     for job in jobs:
-        for i, node in enumerate(job.flattened_arch):
+        for i, node in enumerate(job.ctx.flattened_arch):
             if isinstance(node, arch.Memory):
                 memory2index.setdefault(node.name, i)
 

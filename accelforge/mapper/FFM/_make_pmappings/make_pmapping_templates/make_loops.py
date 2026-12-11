@@ -418,9 +418,8 @@ def _idx_below_lowest_tensor_holder_with_component_above_fanout(
 
 
 def label_imperfect_tile_shapes(mapping, einsum: Einsum, job):
-    allow_all = job.allow_imperfect_all
-    imperfect_spatial = allow_all or job.explore_imperfect_spatial_loops
-    imperfect_temporal = allow_all or job.explore_imperfect_temporal_loops
+    imperfect_spatial = job.options.explore_imperfect_spatial_loops
+    imperfect_temporal = job.options.explore_imperfect_temporal_loops
     simple_ranks = einsum._simple_rank_variables
 
     rv2nodes = {}

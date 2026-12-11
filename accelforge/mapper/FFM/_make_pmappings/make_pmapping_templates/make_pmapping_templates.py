@@ -6,7 +6,6 @@ from collections import defaultdict
 import itertools
 import logging
 from typing import Any, Iterator, List
-import uuid
 
 from tqdm import tqdm
 
@@ -28,7 +27,6 @@ from accelforge.frontend.spec import Spec
 from accelforge.frontend._workload_isl._isl import get_rank_variable_bounds
 from accelforge.frontend._workload_isl._symbolic import (
     Relevant,
-    get_rank_variable_relevancy,
     get_stride_and_halo,
     get_stride_and_halo_of_einsum,
     PartiallyRelevant,
@@ -281,10 +279,10 @@ def iterate_mappings_no_constraints(
         **tags,
         **spec.arch.variables.shallow_model_dump(),
     }
-    fusable_tensors = job.fusable_tensors
+    fusable_tensors = job.ctx.fusable_tensors
 
     ranks_with_tile_pattern = oset(
-        r for r, c in job.initial_delta_choices.items() if len(c) > 1
+        r for r, c in job.ctx.initial_delta_choices.items() if len(c) > 1
     )
     job.ranks_with_tile_pattern = ranks_with_tile_pattern
 
@@ -319,13 +317,13 @@ def iterate_mappings_no_constraints(
             spec.mapper.max_fused_loops,
             fanouts,
             fusable_tensors,
-            job.intermediate_tensors,
+            job.ctx.intermediate_tensors,
             spec.mapper._let_non_intermediate_tensors_respawn_in_backing_storage,
             spec.mapper.explore_loop_orders,
         ):
             mapping = copy.deepcopy(mapping)
             insert_spatial_loops(
-                mapping, einsum, flattened_arch, job.intermediate_tensors
+                mapping, einsum, flattened_arch, job.ctx.intermediate_tensors
             )
             mapping = unpack_loops_to_rank_variables(mapping)
             if spec.mapper._timeloop_style_even:
@@ -456,7 +454,7 @@ def infer_default_binding(mapping: Mapping, job: Job):
             assert len(node.tensors) == 1
             last_distributed_storage = node
             tensor = next(iter(node.tensors))
-            irrelevant_rvs = job.einsum.tensor2irrelevant_rank_variables[tensor]
+            irrelevant_rvs = job.ctx.einsum.tensor2irrelevant_rank_variables[tensor]
         elif isinstance(node, Spatial) and last_distributed_storage is not None:
             binding_spatial = node.model_copy()
             rv = binding_spatial.rank_variable
@@ -467,7 +465,7 @@ def infer_default_binding(mapping: Mapping, job: Job):
                     f"which is irrelevant to tensor {tensor}"
                 )
             else:
-                ranks = job.einsum.tensor_accesses[tensor].rank_variable2ranks[rv]
+                ranks = job.ctx.einsum.tensor_accesses[tensor].rank_variable2ranks[rv]
                 assert len(ranks) == 1
                 binding_spatial.rank_variable = next(iter(ranks))
             last_distributed_storage.binding.append(binding_spatial)
@@ -477,33 +475,26 @@ def infer_default_binding(mapping: Mapping, job: Job):
 # Top level
 # =================================================================================================
 def make_pmapping_templates(job: Job, print_progress: bool = True) -> SameEinsumJobs:
-    compute_name = job.flattened_arch[-1].name
-
-    job.tensor_to_relevancy = {
-        tensor: get_rank_variable_relevancy(
-            job.spec_one_einsum.workload.einsums[job.einsum_name], tensor
-        )
-        for tensor in job.spec_one_einsum.workload.einsums[job.einsum_name].tensor_names
-    }
+    compute_name = job.ctx.flattened_arch[-1].name
 
     mappings_constraints = iterate_mappings_constraints(
-        job.spec_one_einsum,
-        job.einsum_name,
-        job.flattened_arch,
-        job.rank_variable_bounds,
-        job.tensor_to_relevancy,
+        job.ctx.spec_one_einsum,
+        job.ctx.einsum_name,
+        job.ctx.flattened_arch,
+        job.ctx.rank_variable_bounds,
+        job.ctx.tensor_to_relevancy,
         job,
     )
     if print_progress:
         mappings_constraints = tqdm(
             mappings_constraints,
-            desc=f"Generating pmapping templates for compute {compute_name} Einsum {job.einsum_name}",
+            desc=f"Generating pmapping templates for compute {compute_name} Einsum {job.ctx.einsum_name}",
         )
 
     jobs = SameEinsumJobs()
-    only_output_index = job.spec_one_einsum.mapper._only_output_pmapping_with_index
+    only_output_index = job.ctx.spec_one_einsum.mapper._only_output_pmapping_with_index
     if isinstance(only_output_index, dict):
-        only_output_index = only_output_index.get(job.einsum_name, None)
+        only_output_index = only_output_index.get(job.ctx.einsum_name, None)
 
     for i, (mapping, constraints, symbol_table) in enumerate(mappings_constraints):
         if only_output_index is not None and i != only_output_index:
@@ -513,17 +504,13 @@ def make_pmapping_templates(job: Job, print_progress: bool = True) -> SameEinsum
 
         infer_default_binding(mapping, job)
 
-        new_job = copy.copy(job)
-        new_job.mapping = mapping
+        new_job = job.for_template(mapping, constraints)
         new_job.mapping._template_index = i
-        new_job.constraints = constraints
-        new_job.job_id = uuid.uuid4()
-        new_job.rank_variable_bounds = job.rank_variable_bounds
         mapping_with_reservations = quick_insert_reservation_nodes(new_job)
         new_job.compatibility = Compatibility.from_mapping(
             mapping_with_reservations,
-            new_job.fusable_tensors,
-            new_job.einsum,
+            new_job.ctx.fusable_tensors,
+            new_job.ctx.einsum,
         )
         jobs.append(new_job)
 

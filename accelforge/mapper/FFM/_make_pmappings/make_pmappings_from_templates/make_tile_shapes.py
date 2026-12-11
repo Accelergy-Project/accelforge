@@ -1445,7 +1445,7 @@ def get_tile_shape_choices(
     def log_message(message: str, *args: str):
         t = time.time() - prev_time
         s = "**" if t > 1 else ""
-        job.log_message(f"{s}{t:.2f}s: {message} {' '.join(args)}")
+        job.stats.log_message(f"{s}{t:.2f}s: {message} {' '.join(args)}")
         if PRINT_FORMULAS:
             print(f"{time.time() - prev_time:.2f}s: {message} {' '.join(args)}")
         time_end(message)
@@ -1539,7 +1539,7 @@ def get_tile_shape_choices(
                 raise RuntimeError("BUG: both inner and outer tiles are unknown")
 
             symbol_imperfect = _symbol_is_imperfect(symbol)
-            coarseness = job.spec_one_einsum.mapper.tiling_coarseness
+            coarseness = job.ctx.spec_one_einsum.mapper.tiling_coarseness
             # Use inner size and outer size to generate choices
             if inner_tiles_type in oset(
                 ["set", "unknown"]
@@ -1616,7 +1616,7 @@ def get_tile_shape_choices(
         prev_size = choices_enumerated.shape[0] if choices_enumerated is not None else 1
         choices_enumerated = np.concatenate(choices, axis=0)
         choices = None  # Let it be freed by the garbage collector
-        job.n_total_pmappings *= choices_enumerated.shape[0] / max(1, prev_size)
+        job.stats.n_total_pmappings *= choices_enumerated.shape[0] / max(1, prev_size)
         symbols_enumerated.append(symbol)
         if DEBUG:
             loop = symbol_to_loop.get(symbol)
@@ -1636,7 +1636,7 @@ def get_tile_shape_choices(
             max_loop_check_groups,
             what_tiles_symbol,
         )
-        job.log_porp_pmappings_kept(
+        job.stats.log_porp_pmappings_kept(
             f"max_fused_loops_or_max_per_rank_variable",
             choices_enumerated.shape[0] / max(1, prev_size),
         )
@@ -1777,7 +1777,7 @@ def get_tile_shape_choices(
             sym_enumerated_set = oset(symbols_enumerated)
 
             if (
-                job.spec_one_einsum.mapper._count_option_for_mapsapce_size_evaluation
+                job.ctx.spec_one_einsum.mapper._count_option_for_mapsapce_size_evaluation
                 != ()
             ):
                 DEBUG and log_message(
@@ -1788,7 +1788,7 @@ def get_tile_shape_choices(
                 continue
 
             choices_enumerated_float = choices_enumerated.astype(util.NUMPY_FLOAT_TYPE)
-            job.n_evaluated_pmappings += choices_enumerated.shape[0]
+            job.stats.n_evaluated_pmappings += choices_enumerated.shape[0]
 
             # ==========================================================================
             # Create functions to Pareto using objectives
@@ -1826,7 +1826,7 @@ def get_tile_shape_choices(
                         valid = [choices_enumerated.shape[0]]
 
                     porp = int(np.sum(valid)) / max(1, choices_enumerated.shape[0])
-                    job.log_porp_pmappings_kept(
+                    job.stats.log_porp_pmappings_kept(
                         f"{objective.name}",
                         int(np.sum(valid)) / max(1, prev_size),
                     )
@@ -1877,7 +1877,7 @@ def get_tile_shape_choices(
                         valid = [choices_enumerated.shape[0]]
 
                     porp = int(np.sum(valid)) / max(1, choices_enumerated.shape[0])
-                    job.log_porp_pmappings_kept(
+                    job.stats.log_porp_pmappings_kept(
                         f"{objective.name}",
                         int(np.sum(valid)) / max(1, prev_size),
                     )
@@ -1963,7 +1963,7 @@ def get_tile_shape_choices(
 
             paretoed_by_key = fzs((f, g.goal) for f, g in symbol2goal.items())
             if any(p.issubset(paretoed_by_key) for p in paretoed_by):
-                job.log_message(
+                job.stats.log_message(
                     "Skipping Pareto because we've already found a Pareto with these objectives."
                 )
                 continue
@@ -2022,7 +2022,7 @@ def get_tile_shape_choices(
                 )
                 prev_size = choices_enumerated.shape[0]
                 choices_enumerated = choices_enumerated[keep]
-                job.log_porp_pmappings_kept(
+                job.stats.log_porp_pmappings_kept(
                     f"Pareto", int(np.sum(keep)) / choices_enumerated.shape[0]
                 )
                 DEBUG and log_message(
@@ -2067,7 +2067,7 @@ def get_tile_shape_choices(
             f"Total time: {t:.2f}s",
             f"Pmapping: {job.mapping.compact_str()}",
         ]
-        print("\n\t" + f"\n\t".join(a + job.messages))
+        print("\n\t" + f"\n\t".join(a + job.stats.messages))
 
     # Rearrange in tile shape order
     if choices_enumerated is None:
@@ -2153,8 +2153,8 @@ def _calculate_iterations_and_rank_columns(
             if n.tile_pattern.initial_tile_shape is not None
             else stride
         )
-        outer_stride = job.rank_variable_bounds[n.rank_variable]
-        outer_initial = job.rank_variable_bounds[n.rank_variable]
+        outer_stride = job.ctx.rank_variable_bounds[n.rank_variable]
+        outer_initial = job.ctx.rank_variable_bounds[n.rank_variable]
         for l in loops[:nloops]:
             if l.rank_variable == n.rank_variable:
                 outer_stride = l.tile_shape
@@ -2185,7 +2185,7 @@ def _calculate_iterations_and_rank_columns(
         # df[f"lower_iterations<SEP>{nloops}"] = outer_stride - rank_var_initial
 
         # Generate rank columns
-        einsum: Einsum = job.spec_one_einsum.workload.einsums[job.einsum_name]
+        einsum: Einsum = job.ctx.spec_one_einsum.workload.einsums[job.ctx.einsum_name]
         for tensor_access in einsum.tensor_accesses:
             tensor = tensor_access.name
             projections = get_projection_expr(einsum, tensor)
@@ -2286,18 +2286,18 @@ def _make_tile_shapes(job: "Job"):
     actions_df = {k: _to_sp(v) for k, v in actions_df.items()}
 
     model_time = time.time() - t0
-    shape = job.rank_variable_bounds
+    shape = job.ctx.rank_variable_bounds
     what_tiles_symbol = SymbolRelations.from_pmapping_and_shape(
         pmapping,
         shape,
-        job.initial_delta_choices,
+        job.ctx.initial_delta_choices,
     )
     keep_symbols = make_keep_symbols(pmapping)
     rank_var_to_fused_loops = get_rank_var_to_fused_loops(pmapping, shape)
     all_fused_loops = oset(sum(rank_var_to_fused_loops.values(), []))
 
     assert (
-        Metrics.ACTIONS not in job.metrics
+        Metrics.ACTIONS not in job.options.metrics
     ), "Actions are not yet supported as an optimization metric for the mapper."
 
     objectives = []
@@ -2322,7 +2322,7 @@ def _make_tile_shapes(job: "Job"):
         targets = []
         for i in c._target_loop_indices:
             n = loops[i]
-            size = job.rank_variable_bounds[n.rank_variable]
+            size = job.ctx.rank_variable_bounds[n.rank_variable]
             for l in loops[:i]:
                 if l.rank_variable == n.rank_variable:
                     size = l.tile_shape
@@ -2369,7 +2369,7 @@ def _make_tile_shapes(job: "Job"):
         resource = reservation.name
 
         only_care_if_valid = False
-        if resource in job.memories_track_pmappings_only:
+        if resource in job.tracking.memories_track_pmappings_only:
             only_care_if_valid = True
 
         # TODO: Update check to see if we may be sharing usage with other
@@ -2377,9 +2377,9 @@ def _make_tile_shapes(job: "Job"):
         if k in usage_df:
             only_care_if_valid = True
 
-        tolerance = job.resource_usage_tolerance
-        if job.metrics & Metrics.RESOURCE_USAGE:
-            tolerance = job.objective_tolerance
+        tolerance = job.options.resource_usage_tolerance
+        if job.options.metrics & Metrics.RESOURCE_USAGE:
+            tolerance = job.options.objective_tolerance
 
         # Absolute error can sum across Einsums, so we need to divide by it here.
         # Relative error doesn't (x * (1 += 0.1) + y * (1 += 0.1) = (x + y) * (1 +- <=
@@ -2392,8 +2392,8 @@ def _make_tile_shapes(job: "Job"):
         # with a different number of objectives).
 
         absolute_tolerance = tolerance
-        if resource not in job.memories_track_pmappings_only:
-            absolute_tolerance /= job.workload_n_einsums
+        if resource not in job.tracking.memories_track_pmappings_only:
+            absolute_tolerance /= job.ctx.workload_n_einsums
 
         objectives.append(
             Objective(
@@ -2435,8 +2435,8 @@ def _make_tile_shapes(job: "Job"):
             )
         )
 
-    is_copy = job.spec_one_einsum.workload.einsums[job.einsum_name].is_copy_operation
-    for node in job.flattened_arch:
+    is_copy = job.ctx.spec_one_einsum.workload.einsums[job.ctx.einsum_name].is_copy_operation
+    for node in job.ctx.flattened_arch:
         if not isinstance(node, arch.Memory) or not node.min_usage or is_copy:
             continue
         usage_key = f"usage<SEP>memory<SEP>{node.name}"
@@ -2510,7 +2510,7 @@ def _make_tile_shapes(job: "Job"):
                 formula=v,
                 symbols=symbols,
                 terms_do_not_cross_zero=is_energy_col(k) or is_latency_col(k),
-                tolerance=job.objective_tolerance,
+                tolerance=job.options.objective_tolerance,
             )
         )
         n_total_objectives += 1
@@ -2522,7 +2522,7 @@ def _make_tile_shapes(job: "Job"):
                 formula=v,
                 symbols=symbols,
                 terms_do_not_cross_zero=True,
-                tolerance=job.objective_tolerance,
+                tolerance=job.options.objective_tolerance,
             )
         )
 
@@ -2541,16 +2541,16 @@ def _make_tile_shapes(job: "Job"):
             ]
 
     max_loop_check_groups = [
-        (job.spec_one_einsum.mapper.max_fused_loops, all_fused_loops),
+        (job.ctx.spec_one_einsum.mapper.max_fused_loops, all_fused_loops),
         *[
-            (job.spec_one_einsum.mapper.max_fused_loops_per_rank_variable, x)
+            (job.ctx.spec_one_einsum.mapper.max_fused_loops_per_rank_variable, x)
             for x in rank_var_to_fused_loops.values()
         ],
     ]
     max_loop_check_groups = [g for g in max_loop_check_groups if g[1]]
 
     max_loop_check_groups += [
-        (job.spec_one_einsum.mapper.max_loops_per_spatial_dimension, spatial_group)
+        (job.ctx.spec_one_einsum.mapper.max_loops_per_spatial_dimension, spatial_group)
         for spatial_group in spatial_symbol_groups.values()
     ]
 
@@ -2612,7 +2612,7 @@ def _make_tile_shapes(job: "Job"):
 
     # They come out separated from the model because it's easier for tile shape
     # exploration to handle. Now combine them back together.
-    _clean_energy_columns(df, job.metrics)
+    _clean_energy_columns(df, job.options.metrics)
     _calculate_iterations_and_rank_columns(pmapping.nodes, job, df, shape)
 
     try:
@@ -2642,8 +2642,8 @@ def _make_tile_shapes(job: "Job"):
                         msg += "\n"
                     raise RuntimeError(f"negative energy:\n{msg}")
 
-    job.n_valid_pmappings = job.n_total_pmappings * prod(
-        job.pmapping_keep_rates.values()
+    job.stats.n_valid_pmappings = job.stats.n_total_pmappings * prod(
+        job.stats.pmapping_keep_rates.values()
     )
     return df, tensor2mapping
 
@@ -2653,18 +2653,18 @@ def _raise_timeout(signum, frame):
 
 
 def make_tile_shapes(job: "Job"):
-    memory_limit = job.memory_limit // 8  # Bytes -> bits
-    if job.memory_limit != float("inf"):
+    memory_limit = job.options.memory_limit // 8  # Bytes -> bits
+    if job.options.memory_limit != float("inf"):
         try:
-            resource.setrlimit(resource.RLIMIT_AS, (job.memory_limit, job.memory_limit))
+            resource.setrlimit(resource.RLIMIT_AS, (job.options.memory_limit, job.options.memory_limit))
         except (ValueError, OSError):
             # Ignore permission errors when trying to set memory limits
             pass
 
-    if job.time_limit != float("inf"):
+    if job.options.time_limit != float("inf"):
         try:
             usage = resource.getrusage(resource.RUSAGE_SELF)
-            soft = ceil(usage.ru_utime + usage.ru_stime + job.time_limit)
+            soft = ceil(usage.ru_utime + usage.ru_stime + job.options.time_limit)
             signal.signal(signal.SIGXCPU, _raise_timeout)
             resource.setrlimit(resource.RLIMIT_CPU, (soft, resource.RLIM_INFINITY))
         except (ValueError, OSError):
@@ -2687,11 +2687,11 @@ def make_tile_shapes(job: "Job"):
         return _make_tile_shapes(job)
     except MemoryError as e:
         s = f"Job ran out of memory with memory limit {format_memory_limit()}"
-        job.log_message(f"Tile shape exploration failed: {s}")
+        job.stats.log_message(f"Tile shape exploration failed: {s}")
         raise RuntimeError(job.pretty_str()) from e
     except TimeoutError as e:
-        s = f"Job timed out with time limit {job.time_limit:.2f} seconds"
-        job.log_message(f"Tile shape exploration failed: {s}")
+        s = f"Job timed out with time limit {job.options.time_limit:.2f} seconds"
+        job.stats.log_message(f"Tile shape exploration failed: {s}")
         raise RuntimeError(job.pretty_str()) from e
 
     finally:

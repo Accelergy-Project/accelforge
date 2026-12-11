@@ -42,6 +42,7 @@ def _imperfect_per_loop(rank_var, mapping) -> tuple[bool, ...]:
 from accelforge.mapper.FFM._join_pmappings.pmapping_group import PmappingGroup
 from accelforge.mapper.FFM._make_pmappings.pmapper_job import (
     Job,
+    JobStats,
     SameCompatibilityJobs,
     SameTemplateJobs,
 )
@@ -189,7 +190,7 @@ def _count_loops(job: Job) -> tuple[list[int], list[int], dict[str, int]]:
 
 
 def multiply_n_pmappings_by_permutations(n_pmappings: int, job: Job) -> int:
-    option = job.spec_one_einsum.mapper._count_option_for_mapsapce_size_evaluation
+    option = job.ctx.spec_one_einsum.mapper._count_option_for_mapsapce_size_evaluation
     # if option == "normal":
     #     return n_pmappings
 
@@ -197,7 +198,7 @@ def multiply_n_pmappings_by_permutations(n_pmappings: int, job: Job) -> int:
         _count_loops(job)
     )
 
-    rv = {r: job.rank_variable_bounds[r] for r in job.einsum.rank_variables}
+    rv = {r: job.ctx.rank_variable_bounds[r] for r in job.ctx.einsum.rank_variables}
 
     n = 1
     for r, b in rv.items():
@@ -244,11 +245,11 @@ def assert_all_jobs_have_same_symbols(
 
 def make_pmappings_from_templates(
     jobs_with_similar_compatibilities: SameTemplateJobs,
-) -> tuple[EinsumName, list[PmappingGroup], dict[UUID, Mapping]]:
+) -> tuple[EinsumName, list[PmappingGroup], dict[UUID, Mapping], dict[UUID, JobStats]]:
     jwsc = jobs_with_similar_compatibilities
 
     results = []
-    pmapping_keep_rates = []
+    id2stats = {}
 
     for job in jobs_with_similar_compatibilities:
         try:
@@ -268,22 +269,22 @@ def make_pmappings_from_templates(
         # TODO: Add a multiplier for the permutations that we include in the fusion
         # piece, which are NOT known to be superfluous
 
-        # prev = job.spec_one_einsum.mapper._count_option_for_mapsapce_size_evaluation
-        # job.spec_one_einsum.mapper._count_option_for_mapsapce_size_evaluation = "redundant_loop_orders_and_irrelevant_loops"
-        # a = multiply_n_pmappings_by_permutations(job.n_total_pmappings, job)
-        # job.spec_one_einsum.mapper._count_option_for_mapsapce_size_evaluation = "redundant_loop_orders"
-        # b = multiply_n_pmappings_by_permutations(job.n_total_pmappings, job)
+        # prev = job.ctx.spec_one_einsum.mapper._count_option_for_mapsapce_size_evaluation
+        # job.ctx.spec_one_einsum.mapper._count_option_for_mapsapce_size_evaluation = "redundant_loop_orders_and_irrelevant_loops"
+        # a = multiply_n_pmappings_by_permutations(job.stats.n_total_pmappings, job)
+        # job.ctx.spec_one_einsum.mapper._count_option_for_mapsapce_size_evaluation = "redundant_loop_orders"
+        # b = multiply_n_pmappings_by_permutations(job.stats.n_total_pmappings, job)
 
         # if a < b:
-        #     job.spec_one_einsum.mapper._count_option_for_mapsapce_size_evaluation = "redundant_loop_orders_and_irrelevant_loops"
-        #     a = multiply_n_pmappings_by_permutations(job.n_total_pmappings, job)
-        #     job.spec_one_einsum.mapper._count_option_for_mapsapce_size_evaluation = "redundant_loop_orders"
-        #     b = multiply_n_pmappings_by_permutations(job.n_total_pmappings, job)
+        #     job.ctx.spec_one_einsum.mapper._count_option_for_mapsapce_size_evaluation = "redundant_loop_orders_and_irrelevant_loops"
+        #     a = multiply_n_pmappings_by_permutations(job.stats.n_total_pmappings, job)
+        #     job.ctx.spec_one_einsum.mapper._count_option_for_mapsapce_size_evaluation = "redundant_loop_orders"
+        #     b = multiply_n_pmappings_by_permutations(job.stats.n_total_pmappings, job)
         #     assert False
 
-        # job.spec_one_einsum.mapper._count_option_for_mapsapce_size_evaluation = prev
-        job.n_total_pmappings = multiply_n_pmappings_by_permutations(
-            job.n_total_pmappings, job
+        # job.ctx.spec_one_einsum.mapper._count_option_for_mapsapce_size_evaluation = prev
+        job.stats.n_total_pmappings = multiply_n_pmappings_by_permutations(
+            job.stats.n_total_pmappings, job
         )
 
         result[MAPPING_COLUMN] = job.job_id
@@ -291,19 +292,12 @@ def make_pmappings_from_templates(
         for col in result.columns:
             if is_reservation_col(col):
                 resource = col2reservation(col)[0]
-                if resource in job.memories_track_pmappings_only:
+                if resource in job.tracking.memories_track_pmappings_only:
                     drop_set.add(col)
         if drop_set:
             result = result[[c for c in result.columns if c not in drop_set]]
         results.append(result)
-        pmapping_keep_rates.append(
-            (
-                job.job_id,
-                dict(job.pmapping_keep_rates),
-                job.n_total_pmappings,
-                job.n_evaluated_pmappings,
-            )
-        )
+        id2stats[job.job_id] = job.stats
 
     fusable_tensors = jwsc.fusable_tensors
     einsum_name = jwsc.einsum_name
@@ -322,7 +316,7 @@ def make_pmappings_from_templates(
                 next_shared_loop_index=next_shared_loop_index,
                 n_total_pmappings=1,  # Unused for now, just making an initial Pareto
                 n_valid_pmappings=1,  # Unused for now, just making an initial Pareto
-                ignored_resources=job.ignored_resources,
+                ignored_resources=job.tracking.ignored_resources,
                 # False because we may have lifetimes that stretch through this Einsum
                 # due to data dependencies, not loops. For example, if we have no fused
                 # loops, we can't free our reservations because another Einsum may
@@ -336,7 +330,7 @@ def make_pmappings_from_templates(
         skip_pareto=True,
     ).data
     if df.empty:
-        return einsum_name, [], {}, pmapping_keep_rates
+        return einsum_name, [], {}, id2stats
 
     tensor_cols = [tensor2col(tensor) for tensor in fusable_tensors]
     df.columns = [
@@ -352,9 +346,9 @@ def make_pmappings_from_templates(
 
     job0 = next(iter(jobs_with_similar_compatibilities))
 
-    resource_usage_tolerance = job0.resource_usage_tolerance
+    resource_usage_tolerance = job0.options.resource_usage_tolerance
     if not drop_valid_reservations:
-        resource_usage_tolerance = job0.objective_tolerance
+        resource_usage_tolerance = job0.options.objective_tolerance
 
     # Absolute error can sum across Einsums, so we need to divide by it here. Relative
     # error doesn't (x * (1 += 0.1) + y * (1 += 0.1) = (x + y) * (1 +- <= 1.1)), so no
@@ -365,7 +359,7 @@ def make_pmappings_from_templates(
     # doesn't stack (it's just doing the same pruning, perhaps with a different number
     # of objectives).
     absolute_resource_usage_tolerance = (
-        resource_usage_tolerance / job0.workload_n_einsums
+        resource_usage_tolerance / job0.ctx.workload_n_einsums
     )
 
     # Pareto prune
@@ -374,7 +368,7 @@ def make_pmappings_from_templates(
         split_by_cols=fused_loop_cols,
         resource_usage_tolerance=resource_usage_tolerance,
         absolute_resource_usage_tolerance=absolute_resource_usage_tolerance,
-        objective_tolerance=job0.objective_tolerance,
+        objective_tolerance=job0.options.objective_tolerance,
     ).copy()
 
     jobs_passed_pareto = sorted(df[f"{einsum_name}<SEP>{MAPPING_COLUMN}"].unique())
@@ -392,10 +386,10 @@ def make_pmappings_from_templates(
     )
     groups = list(df.groupby(["fused_loop_indices"]))
     total_pmappings_per_group = sum(
-        j.n_total_pmappings for j in jobs_with_similar_compatibilities
+        j.stats.n_total_pmappings for j in jobs_with_similar_compatibilities
     ) / len(groups)
     valid_pmappings_per_group = sum(
-        j.n_valid_pmappings for j in jobs_with_similar_compatibilities
+        j.stats.n_valid_pmappings for j in jobs_with_similar_compatibilities
     ) / len(groups)
 
     pmapping_groups = []
@@ -451,8 +445,8 @@ def make_pmappings_from_templates(
             next_shared_loop_index=next_shared_loop_index_this_group,
             n_total_pmappings=total_pmappings_per_group,
             n_valid_pmappings=valid_pmappings_per_group,
-            ignored_resources=job.ignored_resources
-            | oset(job.memories_track_pmappings_only),
+            ignored_resources=job.tracking.ignored_resources
+            | oset(job.tracking.memories_track_pmappings_only),
             skip_pareto=True,
             # False because we may have lifetimes that stretch through this Einsum due
             # to data dependencies, not loops. For example, if we have no fused loops,
@@ -466,7 +460,7 @@ def make_pmappings_from_templates(
         if next_shared_loop_index_this_group != next_shared_loop_index:
             partial_mappings.make_pareto(
                 resource_usage_tolerance=resource_usage_tolerance,
-                objective_tolerance=job0.objective_tolerance,
+                objective_tolerance=job0.options.objective_tolerance,
                 absolute_resource_usage_tolerance=absolute_resource_usage_tolerance,
             )
         pmapping_groups.append(PmappingGroup(compatibility, partial_mappings))
@@ -479,5 +473,5 @@ def make_pmappings_from_templates(
         einsum_name,
         pmapping_groups,
         pmapping_objects,
-        pmapping_keep_rates,
+        id2stats,
     )

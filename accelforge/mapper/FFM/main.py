@@ -312,11 +312,11 @@ def _make_pmappings(
     evaluated_specs = {}
     for einsum_name, jobs in einsum2jobs.items():
         for job in jobs:
-            compute_name = job.flattened_arch[-1].name
+            compute_name = job.ctx.flattened_arch[-1].name
             configuration = job.mapping.nodes[-1].arch_configuration
             key = (einsum_name, compute_name, configuration)
-            flattened_arches[key] = job.flattened_arch
-            evaluated_specs[(einsum_name, configuration)] = job.spec_one_einsum
+            flattened_arches[key] = job.ctx.flattened_arch
+            evaluated_specs[(einsum_name, configuration)] = job.ctx.spec_one_einsum
 
     m = MultiEinsumPmappings(
         spec,

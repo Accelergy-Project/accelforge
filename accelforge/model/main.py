@@ -1,5 +1,5 @@
 from collections import defaultdict
-from copy import copy, deepcopy
+from copy import deepcopy
 from uuid import uuid4
 
 from accelforge._accelerated_imports import pandas as pd
@@ -24,10 +24,6 @@ from accelforge.frontend.workload import Workload
 from accelforge.frontend._workload_isl._symbolic import get_rank_variable_bounds
 from accelforge.frontend._workload_isl._symbolic import (
     get_stride_and_halo,
-    get_rank_variable_relevancy,
-)
-from accelforge.mapper.FFM._make_pmappings.make_pmappings_from_templates.symbol_relations import (
-    get_initial_delta_choices,
 )
 from accelforge.mapper.FFM._make_pmappings.make_pmapping_templates.make_loops import (
     label_imperfect_tile_shapes,
@@ -110,21 +106,19 @@ def _model_pmappings(
         _calculate_iterations_and_rank_columns,
         _clean_energy_columns,
     )
-    from accelforge.mapper.FFM._make_pmappings.pmapper_job import Job
+    from accelforge.mapper.FFM._make_pmappings.pmapper_job import (
+        EinsumContext,
+        Job,
+        SearchOptions,
+        TrackingConfig,
+    )
 
     assert (evaluated_specs is not None) == (
         flattened_arches is not None
     ), f"Provide either flattened_arches or evaluated_specs, not both."
 
-    original_job = Job(
-        metrics=spec.model.metrics,
-        rank_variable_bounds=get_rank_variable_bounds_for_all_einsums(spec),
-        spec_one_einsum=spec,
-        resource_usage_tolerance=0,  # spec.model.resource_usage_tolerance,
-        objective_tolerance=0,  # spec.model.objective_tolerance,
-        workload_n_einsums=len(spec.workload.einsum_names),
-        allow_imperfect_all=True,
-    )
+    options = SearchOptions.for_model(spec)
+    rank_variable_bounds = get_rank_variable_bounds_for_all_einsums(spec)
 
     einsum2pmappings = {}
     pmapping_objects = {}
@@ -136,7 +130,6 @@ def _model_pmappings(
 
     # needs_reservations = not bool(spec.mapping.get_nodes_of_type(Reservation))
 
-    fusable_tensors = spec.workload.shared_tensor_names()
     stride_and_halo = get_stride_and_halo(spec.workload)
 
     assert not getattr(spec, "_evaluated", False), s
@@ -147,7 +140,6 @@ def _model_pmappings(
         compute_name = pmapping.nodes[-1].component
         configuration = pmapping.nodes[-1].arch_configuration
         pmapping_id = uuid4()
-        job = copy(original_job)
 
         if flattened_arches is not None:
             # Cast so that the MappingResult checkers raise good erors when keys aren't
@@ -168,29 +160,35 @@ def _model_pmappings(
                 compute_node=pmapping.nodes[-1].component
             )
 
-        job.spec_one_einsum = cur_spec
-        job.einsum_name = pmapping.nodes[-1].einsum
-        job.stride_and_halo = stride_and_halo
-        # spec, not cur_spec, becuase cur_spec only has one einsum and the delta choices
-        # depend on >1 Einsums
-        job.initial_delta_choices = get_initial_delta_choices(
-            job.einsum_name, spec.workload, stride_and_halo
+        # Pass the full workload (spec), not cur_spec's, because cur_spec only has one
+        # Einsum and the delta choices depend on >1 Einsums
+        ctx = EinsumContext.build(
+            spec_one_einsum=cur_spec,
+            full_workload=spec.workload,
+            einsum_name=einsum_name,
+            flattened_arch=flattened_arch,
+            rank_variable_bounds=rank_variable_bounds,
+            stride_and_halo=stride_and_halo,
+        )
+        job = Job(
+            ctx=ctx,
+            options=options,
+            tracking=TrackingConfig(
+                memories_track_all=[
+                    m.name for m in flattened_arch if isinstance(m, Memory)
+                ],
+                memories_track_pmappings_only=[],
+                ignored_resources=oset(),
+                components_track_latency=oset(m.name for m in flattened_arch),
+            ),
         )
         pmapping._split_reservations()
-        pmapping._split_loop_with_multiple_rank_variables(job.einsum_name)
+        pmapping._split_loop_with_multiple_rank_variables(job.ctx.einsum_name)
         pmapping._split_tensor_holders_with_multiple_tensors()
         _add_backing_to_tensor_holders(pmapping)
 
         job.mapping = pmapping
-        job.tensor_to_relevancy = {
-            tensor: get_rank_variable_relevancy(
-                job.spec_one_einsum.workload.einsums[job.einsum_name], tensor
-            )
-            for tensor in job.spec_one_einsum.workload.einsums[
-                job.einsum_name
-            ].tensor_names
-        }
-        pmapping._clear_irrelevant_reservations(oset(job.tensor_to_relevancy))
+        pmapping._clear_irrelevant_reservations(oset(job.ctx.tensor_to_relevancy))
         pmapping._clear_reservations()
         pmapping._clear_bindings()
 
@@ -200,34 +198,26 @@ def _model_pmappings(
 
         label_imperfect_tile_shapes(
             pmapping.nodes,
-            job.spec_one_einsum.workload.einsums[job.einsum_name],
+            job.ctx.spec_one_einsum.workload.einsums[job.ctx.einsum_name],
             job,
         )
 
-        einsum2jobs[job.einsum_name] = job
+        einsum2jobs[job.ctx.einsum_name] = job
 
-        job.flattened_arch = flattened_arch
-        job.memories_track_all = [
-            m.name for m in flattened_arch if isinstance(m, Memory)
-        ]
-        job.components_track_latency = oset(m.name for m in flattened_arch)
-        job.ignored_resources = oset()
-
-        job.fusable_tensors = fusable_tensors & oset(job.tensor_to_relevancy)
-        einsum = cur_spec.workload.einsums[job.einsum_name]
+        einsum = cur_spec.workload.einsums[job.ctx.einsum_name]
 
         infer_default_binding(job.mapping, job)
 
         _, df, _, _, tensor2mapping, _ = run_model(job, add_reservations=True)
 
         # Calculate iteration counts and rank columns
-        _clean_energy_columns(df, job.metrics)
+        _clean_energy_columns(df, job.options.metrics)
         _calculate_iterations_and_rank_columns(
-            job.mapping.nodes, job, df, job.rank_variable_bounds
+            job.mapping.nodes, job, df, job.ctx.rank_variable_bounds
         )
         compatibility = Compatibility.from_mapping(
             job.mapping,
-            job.fusable_tensors,
+            job.ctx.fusable_tensors,
             einsum,
         )
         symbol_renames, compatibility = compatibility.make_fused_loop_symbols(
@@ -239,15 +229,15 @@ def _model_pmappings(
         new_df = {}
         for key, value in df.items():
             if not col_used_in_joining(key):
-                key = f"{job.einsum_name}<SEP>{key}"
+                key = f"{job.ctx.einsum_name}<SEP>{key}"
             # Want usage both for joining & for per-einsum info
             if key.startswith("usage<SEP>"):
-                new_df[f"{job.einsum_name}<SEP>{key}"] = value
+                new_df[f"{job.ctx.einsum_name}<SEP>{key}"] = value
             new_df[key] = value
         df = new_df
-        df[f"{job.einsum_name}<SEP>mapping"] = pmapping_id
+        df[f"{job.ctx.einsum_name}<SEP>mapping"] = pmapping_id
 
-        einsum2pmappings[job.einsum_name] = [
+        einsum2pmappings[job.ctx.einsum_name] = [
             PmappingGroup(
                 compatibility,
                 PmappingDataframe(
@@ -259,7 +249,7 @@ def _model_pmappings(
                 ),
             )
         ]
-        pmapping_objects[job.einsum_name] = {pmapping_id: job.mapping}
+        pmapping_objects[job.ctx.einsum_name] = {pmapping_id: job.mapping}
 
     # Restore the original order
     einsum2pmappings = {

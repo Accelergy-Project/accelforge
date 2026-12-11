@@ -138,9 +138,9 @@ class MultiEinsumPmappings(MappingResult):
         for einsum_name, jobs in self.einsum2jobs.items():
             cur_result = result.setdefault(einsum_name, {})
             for job in jobs:
-                for cause, keep_rate in job.pmapping_keep_rates.items():
+                for cause, keep_rate in job.stats.pmapping_keep_rates.items():
                     cur_result.setdefault(cause, 0)
-                    cur_result[cause] += job.n_total_pmappings * keep_rate
+                    cur_result[cause] += job.stats.n_total_pmappings * keep_rate
 
         if per_einsum:
             for einsum_name, npmappings in einsum2npmappings.items():
@@ -174,7 +174,7 @@ class MultiEinsumPmappings(MappingResult):
             The number of total pmappings in the mapspace.
         """
         result = {
-            einsum_name: sum(job.n_total_pmappings for job in jobs)
+            einsum_name: sum(job.stats.n_total_pmappings for job in jobs)
             for einsum_name, jobs in self.einsum2jobs.items()
         }
         if per_einsum:
@@ -199,7 +199,7 @@ class MultiEinsumPmappings(MappingResult):
             The number of valid pmappings in the mapspace.
         """
         result = {
-            einsum_name: sum(job.n_valid_pmappings for job in jobs)
+            einsum_name: sum(job.stats.n_valid_pmappings for job in jobs)
             for einsum_name, jobs in self.einsum2jobs.items()
         }
         if per_einsum:
@@ -251,7 +251,7 @@ class MultiEinsumPmappings(MappingResult):
         """
 
         result = {
-            einsum_name: sum(job.n_evaluated_pmappings for job in jobs)
+            einsum_name: sum(job.stats.n_evaluated_pmappings for job in jobs)
             for einsum_name, jobs in self.einsum2jobs.items()
         }
         if per_einsum:

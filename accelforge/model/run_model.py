@@ -38,9 +38,9 @@ def run_model(
     from accelforge.model.main import InvalidMappingError
 
     pmapping = job.mapping
-    spec = job.spec_one_einsum
-    metrics = job.metrics
-    is_copy_op = job.is_copy_operation
+    spec = job.ctx.spec_one_einsum
+    metrics = job.options.metrics
+    is_copy_op = job.ctx.is_copy_operation
     workload = spec.workload
 
     df = {}
@@ -59,17 +59,17 @@ def run_model(
             for tensor in node.tensors:
                 if tensor not in tensor_to_backing:
                     tensor_to_backing[tensor] = node.component
-                    if tensor in job.fusable_tensors:
+                    if tensor in job.ctx.fusable_tensors:
                         n_shared_loops = n_loops
 
     private_level = n_shared_loops
 
     latency, latency_per_level = component_latency(
         reuse,
-        job.flattened_arch,
+        job.ctx.flattened_arch,
         pmapping,
         per_level_components=(
-            oset(job.components_track_latency)
+            oset(job.tracking.components_track_latency)
             if spec.model._use_new_latency_model
             else oset()
         ),
@@ -87,7 +87,7 @@ def run_model(
     #             )
 
     #     raise ValueError(
-    #         f"Error calculating latency for {job.einsum_name}. Could not calculate "
+    #         f"Error calculating latency for {job.ctx.einsum_name}. Could not calculate "
     #         f"a symbolic max of the following latencies:\n\t"
     #         + "\n\t".join(
     #             [f"{k}: {type(v)} {str(v).strip()}" for k, v in latency.items()]
@@ -97,12 +97,12 @@ def run_model(
     used_fanout = {
         (component, dim): n
         for (component, einsum), dims in reuse.fanout.items()
-        if einsum == job.einsum_name
+        if einsum == job.ctx.einsum_name
         for dim, n in dims.items()
     }
     # If there's no loops that use this spatial fanout, the model won't
     # output any usage. We still reserve at least one spatial instance.
-    for f in job.flattened_arch:
+    for f in job.ctx.flattened_arch:
         if isinstance(f, arch.Spatialable):
             for s in f.spatial:
                 used_fanout.setdefault((f.name, s.name), 1)
@@ -112,7 +112,7 @@ def run_model(
     spatial_usage_df = {}
     memory_to_size = {}
     memory_to_page_size = {}
-    for node in job.flattened_arch:
+    for node in job.ctx.flattened_arch:
         if isinstance(node, arch.Memory):
             memory_to_size[node.name] = node.size
             memory_to_page_size[node.name] = node.page_size
@@ -136,7 +136,7 @@ def run_model(
                 spatial_usage_df[s] = scaled_usage
 
     component_to_non_power_gated_porp, _ = spec.arch._power_gating(
-        compute_name=job.flattened_arch[-1].name,
+        compute_name=job.ctx.flattened_arch[-1].name,
         used_fanout=spatial_usage,
     )
 
@@ -159,7 +159,7 @@ def run_model(
                 ):
                     raise ValueError(
                         f"Toll '{node.component}' is the outermost level holding "
-                        f"tensor '{tensor}' in einsum '{job.einsum_name}'. "
+                        f"tensor '{tensor}' in einsum '{job.ctx.einsum_name}'. "
                         f"A Toll cannot be the outermost holder of a tensor — a "
                         f"Memory above the Toll must also keep it."
                     )
@@ -167,7 +167,9 @@ def run_model(
     total_occupancy = {}
     compute_unit = pmapping.nodes[-1].component
 
-    n_instances = workload.n_instances * workload.einsums[job.einsum_name].n_instances
+    n_instances = (
+        workload.n_instances * workload.einsums[job.ctx.einsum_name].n_instances
+    )
 
     # =================================================================================
     # Tensor sizes
@@ -188,7 +190,7 @@ def run_model(
             occupancy *= n_instances
 
         for tensor, backing in tensor_to_backing.items():
-            if tensor not in job.fusable_tensors:
+            if tensor not in job.ctx.fusable_tensors:
                 continue
             if (is_copy_op or buffet.tensor == tensor) and buffet.level == backing:
                 df[tensor2col(tensor)] = occupancy / memory_to_size[buffet.level]
@@ -205,7 +207,7 @@ def run_model(
     # Reservations
     # =================================================================================
     for memory, occupancies in total_occupancy.items():
-        if memory not in job.memories_track_all:
+        if memory not in job.tracking.memories_track_all:
             continue
         size = memory_to_size[memory]
         running_total = 0
@@ -267,9 +269,9 @@ def run_model(
             # other Einsums.
             einsum_delay, ascent_descent_latency = communication_latency(
                 reuse,
-                job.flattened_arch,
+                job.ctx.flattened_arch,
                 tensor_to_backing,
-                workload.einsums[job.einsum_name].output_tensor_names,
+                workload.einsums[job.ctx.einsum_name].output_tensor_names,
                 n_fused=n_shared_loops,
             )
             for direction, per_level in ascent_descent_latency.items():
@@ -305,7 +307,7 @@ def run_model(
     # =================================================================================
     per_memory_spatial_usage_df = {}
     for memory, occupancies in total_occupancy.items():
-        ignored = memory in job.ignored_resources
+        ignored = memory in job.tracking.ignored_resources
         key = reservation2col(memory, private_level)
         if not ignored:
             per_memory_spatial_usage_df[key] = (

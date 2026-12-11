@@ -79,7 +79,7 @@ def quick_insert_reservation_nodes(
         mapping = list(job.mapping.nodes)
     else:
         mapping = list(mapping.nodes)
-    workload = job.spec_one_einsum.workload
+    workload = job.ctx.spec_one_einsum.workload
 
     # TODO: Subclass reservation with TensorReservation or something so that we can
     # track which are for tensors and which are for non-tensor resources.
@@ -90,14 +90,14 @@ def quick_insert_reservation_nodes(
         full_rank_variable_shapes=None,
         all_tensors=None,
         einsum_tensor_to_projection=None,
-        tensor_to_relevancy=job.tensor_to_relevancy,
+        tensor_to_relevancy=job.ctx.tensor_to_relevancy,
         tensor_to_backer_id=None,
         is_copy_operation=None,
         job=None,
         current_tensor=None,
     )
 
-    fusable_tensors = job.fusable_tensors
+    fusable_tensors = job.ctx.fusable_tensors
     if tensors is not None:
         fusable_tensors = fusable_tensors & tensors
 
@@ -151,7 +151,7 @@ def analyze_reuse_and_add_reservations_to_mapping(
     add_reservations: bool = True,
 ) -> SymbolicAnalysisOutput:
     mapping = job.mapping
-    workload = job.spec_one_einsum.workload
+    workload = job.ctx.spec_one_einsum.workload
     einsum_name = mapping.nodes[-1].einsum
     einsum = workload.einsums[einsum_name]
 
@@ -186,7 +186,7 @@ def analyze_reuse_and_add_reservations_to_mapping(
     einsum_tensor_to_projection = {}
     for t in tensors:
         einsum_tensor_to_projection[(einsum_name, t)] = get_projection_expr(einsum, t)
-    tensor_to_relevancy = {t: job.tensor_to_relevancy[t] for t in tensors}
+    tensor_to_relevancy = {t: job.ctx.tensor_to_relevancy[t] for t in tensors}
     assert tensors, f"Einsum {einsum_name} has no tensors"
 
     """
@@ -238,12 +238,12 @@ def analyze_reuse_and_add_reservations_to_mapping(
         cur_mapping = mapping._get_single_tensor_mapping(
             tensor,
             einsum,
-            job.flattened_arch,
+            job.ctx.flattened_arch,
         )
         info = AnalysisInfo(
             mapping=cur_mapping.nodes,
             workload=workload,
-            full_rank_variable_shapes=job.rank_variable_bounds,
+            full_rank_variable_shapes=job.ctx.rank_variable_bounds,
             all_tensors=oset([tensor]) if tensor is not None else oset[Any](),
             current_tensor=tensor,
             einsum_tensor_to_projection=einsum_tensor_to_projection,
@@ -259,7 +259,7 @@ def analyze_reuse_and_add_reservations_to_mapping(
             simple_rank_variables=einsum._simple_rank_variables,
             is_recording_iterations=tensor is None,
         )
-        cur_result = analyze_node(0, job.rank_variable_bounds, info)
+        cur_result = analyze_node(0, job.ctx.rank_variable_bounds, info)
 
         if result is None:
             result = cur_result
@@ -295,7 +295,7 @@ def analyze_reuse_and_add_reservations_to_mapping(
             tensor2mapping[t] = job.mapping._get_single_tensor_mapping(
                 t,
                 einsum,
-                job.flattened_arch,
+                job.ctx.flattened_arch,
             )
 
     result.symbols = symbols
@@ -611,7 +611,7 @@ def analyze_spatial(node_idx, current_shape, info: AnalysisInfo):
     node: Spatial = mapping[node_idx]
     rank_var = node.rank_variable
     node_dim = node.name
-    flattened_arch = info.job.flattened_arch
+    flattened_arch = info.job.ctx.flattened_arch
     spatial_component = flattened_arch[node.component]
     component_spatial_dim = spatial_component.spatial[node_dim]
     stride_and_shape = loop_stride_and_shape(node, current_shape, node_idx, info)
@@ -721,7 +721,7 @@ def analyze_storage(
     count_writes: bool = True,
 ):
     mapping = info.mapping
-    flattened_arch = info.job.flattened_arch
+    flattened_arch = info.job.ctx.flattened_arch
     einsum_name = mapping[-1].einsum
     node: TensorHolder = mapping[node_idx]
 
@@ -735,7 +735,7 @@ def analyze_storage(
         }
 
     child_result = analyze_node(node_idx + 1, current_shape, info)
-    component_object = info.job.flattened_arch[node.component]
+    component_object = info.job.ctx.flattened_arch[node.component]
 
     # Toll -> No initial output write because things just pass through. Keep
     # skip_initial True so that it inherits the value from the child.
@@ -814,7 +814,7 @@ def analyze_storage(
         # Convert to actions. These are not used used upward; they are used to get
         # energy and latency.
         # ==============================================================================
-        workload_bpv = info.job.einsum.tensor_accesses[tensor].bits_per_value
+        workload_bpv = info.job.ctx.einsum.tensor_accesses[tensor].bits_per_value
         bits_per_value = component_object.bits_per_value.get(tensor, workload_bpv)
         read_values_per_action = component_object._get_values_per_action(
             "read", tensor, workload_bpv
@@ -925,7 +925,7 @@ def analyze_toll(node_idx, current_shape, info: AnalysisInfo):
     mapping = info.mapping
     einsum_name = mapping[-1].einsum
     node = mapping[node_idx]
-    component_object = info.job.flattened_arch[node.component]
+    component_object = info.job.ctx.flattened_arch[node.component]
     direction = component_object.direction
     count_up = {TensorName(t): direction[t] != "down" for t in node.tensors}
     count_down = {TensorName(t): direction[t] != "up" for t in node.tensors}
@@ -961,8 +961,8 @@ def analyze_reservation(node_idx, current_shape, info: AnalysisInfo):
 
     stats = BuffetStats()
     projection = info.einsum_tensor_to_projection[(einsum_name, tensor)]
-    component_object = info.job.flattened_arch[node.resource]
-    workload_bpv = info.job.einsum.tensor_accesses[tensor].bits_per_value
+    component_object = info.job.ctx.flattened_arch[node.resource]
+    workload_bpv = info.job.ctx.einsum.tensor_accesses[tensor].bits_per_value
     bits_per_value = component_object.bits_per_value.get(tensor, workload_bpv)
     stats.max_occupancy = (
         compute_dense_tile_occupancy(projection, current_shape) * bits_per_value
@@ -972,7 +972,7 @@ def analyze_reservation(node_idx, current_shape, info: AnalysisInfo):
     # Reservation nodes are the first to produce stats for a network
     src = info.data_movement_connections.get_src(buffet)
     if src is not None:
-        network_node = info.job.flattened_arch.find_first_of_type_between(
+        network_node = info.job.ctx.flattened_arch.find_first_of_type_between(
             NetworkSpec, buffet.level, src.level, default=None
         )
         if network_node is not None:
@@ -1001,7 +1001,7 @@ def analyze_compute(
 
     computes = 0 if info.is_copy_operation else 1
 
-    component_object = info.job.flattened_arch[node.component]
+    component_object = info.job.ctx.flattened_arch[node.component]
     skip_initial = (
         component_object.skip_initial_output_write and not info.is_copy_operation
     )
@@ -1040,13 +1040,13 @@ def analyze_compute(
 
         src = info.data_movement_connections.get_src(buffet)
         if src is not None:
-            network_node = info.job.flattened_arch.find_first_of_type_between(
+            network_node = info.job.ctx.flattened_arch.find_first_of_type_between(
                 NetworkSpec, node.component, src.level, default=None
             )
             if network_node is not None:
                 network = Network(
                     tensor,
-                    info.job.einsum_name,
+                    info.job.ctx.einsum_name,
                     src,
                     buffet,
                     component=network_node.name if network_node else network_node,
@@ -1065,15 +1065,15 @@ def insert_sympy_symbols(mapping: list[MappingNode], job: Job):
             continue
 
         stride_halos = oset()
-        for t in job.spec_one_einsum.workload.einsums[job.einsum_name].tensor_names:
-            cur_stride_halo = job.stride_and_halo[job.einsum_name, t]
+        for t in job.ctx.spec_one_einsum.workload.einsums[job.ctx.einsum_name].tensor_names:
+            cur_stride_halo = job.ctx.stride_and_halo[job.ctx.einsum_name, t]
             for (rank, rank_variable), (stride, halo) in cur_stride_halo.items():
                 if rank_variable == node.rank_variable:
                     stride_halos.add((stride, halo))
 
         if len(stride_halos) == 0:
             raise RuntimeError(
-                f"{repr(node.rank_variable)} not found in {job.stride_and_halo}"
+                f"{repr(node.rank_variable)} not found in {job.ctx.stride_and_halo}"
             )
 
         # We only explore imperfect for the outermost fused loops
@@ -1096,7 +1096,7 @@ def insert_sympy_symbols(mapping: list[MappingNode], job: Job):
             node.initial_tile_shape = initial_tile_shape
 
         # TODO: Check for 0 < shape < 1 for loop bound target
-        if job.rank_variable_bounds[node.rank_variable] == 1:
+        if job.ctx.rank_variable_bounds[node.rank_variable] == 1:
             node.tile_shape = 1
         elif node.tile_shape == SYMBOL:
             # NO integer=True. Ctrl-F SYMPY_BUG.

@@ -4,6 +4,7 @@ from math import prod
 from typing import Callable, Optional
 import uuid
 import copy
+import dataclasses
 
 from joblib import delayed
 from tqdm import tqdm
@@ -45,8 +46,11 @@ from accelforge.util.parallel import (
     is_using_parallel_processing,
 )
 from accelforge.mapper.FFM._make_pmappings.pmapper_job import (
+    EinsumContext,
     Job,
     SameCompatibilityJobs,
+    SearchOptions,
+    TrackingConfig,
 )
 
 
@@ -93,7 +97,6 @@ def get_jobs(
     spec = spec
 
     einsum2jobs = {}
-    fusable_tensors = spec.workload.shared_tensor_names()
     rank_variable_bounds = get_rank_variable_bounds_for_all_einsums(spec)
 
     einsum2spec: dict[EinsumName, dict[ArchConfigurationName | None, Spec]] = {}
@@ -143,38 +146,24 @@ def get_jobs(
             dict[TensorName, dict[tuple[Rank, RankVariable], tuple[int, int]]],
         ],
         initial_delta_choices_for_einsum: dict[RankVariable, frozenset[int]],
-        n_einsums: int,
-        intermediate_tensors: set[TensorName],
+        full_workload: Workload,
     ):
         jobs = {}
         for configuration, spec in specs.items():
-            workload_einsum = spec.workload.einsums[einsum_name]
             for flattened_arch in spec._get_flattened_architecture(
                 einsum_name=einsum_name, configuration=configuration
             ):
                 # Create jobs for each Einsum
-                job = Job(
+                ctx = EinsumContext.build(
                     spec_one_einsum=spec,
+                    full_workload=full_workload,
                     einsum_name=einsum_name,
-                    metrics=metrics,
-                    rank_variable_bounds=rank_variable_bounds,
                     flattened_arch=_memmap_read(flattened_arch),
-                    job_id=uuid.uuid4(),
-                    fusable_tensors=fusable_tensors & workload_einsum.tensor_names,
+                    rank_variable_bounds=rank_variable_bounds,
                     stride_and_halo=stride_and_halo,
                     initial_delta_choices=initial_delta_choices_for_einsum,
-                    objective_tolerance=spec.mapper.objective_tolerance,
-                    resource_usage_tolerance=spec.mapper.resource_usage_tolerance,
-                    workload_n_einsums=n_einsums,
-                    intermediate_tensors=intermediate_tensors
-                    & workload_einsum.tensor_names,
-                    explore_imperfect_spatial_loops=bool(
-                        spec.mapper.explore_imperfect_spatial_loops
-                    ),
-                    explore_imperfect_temporal_loops=bool(
-                        spec.mapper.explore_imperfect_temporal_loops
-                    ),
                 )
+                job = Job(ctx=ctx, options=SearchOptions.for_mapper(spec, metrics))
                 for j in make_pmapping_templates(job, print_progress):
                     compute = j.mapping.nodes[-1]
                     assert isinstance(compute, Compute), "BUG: compute is not last"
@@ -189,11 +178,6 @@ def get_jobs(
         for e in spec.workload.einsum_names
     }
 
-    input_tensors = oset.union(*[e.input_tensor_names for e in spec.workload.einsums])
-    output_tensors = oset.union(*[e.output_tensor_names for e in spec.workload.einsums])
-    intermediate_tensors = input_tensors & output_tensors
-
-    n_einsums = len(spec.workload.einsum_names)
     for einsum_name, jobs in parallel(
         [
             delayed(make_jobs_for_einsum)(
@@ -201,8 +185,7 @@ def get_jobs(
                 {c: s._for_einsum(einsum_name) for c, s in specs.items()},
                 stride_and_halo,
                 initial_delta_chocies[einsum_name],
-                n_einsums,
-                intermediate_tensors,
+                spec.workload,
             )
             for einsum_name, specs in einsum2spec.items()
         ],
@@ -243,8 +226,9 @@ def get_jobs(
                 if print_progress:
                     print(f"\t{i}\t{job.mapping.compact_str()}")
                     i += 1
-                job.memory_limit = memory_limit
-                job.time_limit = time_limit
+                job.options = dataclasses.replace(
+                    job.options, memory_limit=memory_limit, time_limit=time_limit
+                )
 
     if print_progress:
         s = "templates" if total_templates > 1 else "template"
@@ -266,10 +250,12 @@ def get_components_to_track(
     for einsum, jobs in einsum2jobs.items():
         for job in jobs:
             memories_track_all.update(
-                m.name for m in job.flattened_arch if isinstance(m, arch.Memory)
+                m.name for m in job.ctx.flattened_arch if isinstance(m, arch.Memory)
             )
             components_track_latency.update(
-                m.name for m in job.flattened_arch if isinstance(m, arch.TensorHolder)
+                m.name
+                for m in job.ctx.flattened_arch
+                if isinstance(m, arch.TensorHolder)
             )
 
     memories_track_pmappings_only = []
@@ -301,7 +287,7 @@ def get_components_to_track(
         for einsum in einsum2jobs.keys():
             job = einsum2jobs[einsum][0]
             try:
-                mem: arch.Memory = job.spec_one_einsum.arch.find(memory)
+                mem: arch.Memory = job.ctx.spec_one_einsum.arch.find(memory)
             except ValueError:
                 continue
             if mem.min_usage:
@@ -439,19 +425,19 @@ def make_pmappings(
 
     pmapping_objects = {}
     pmapping_groups = {einsum_name: [] for einsum_name in spec.workload.einsum_names}
-    keep_rates = []
+    id2stats = {}
     for (
         einsum_name,
         new_pmapping_groups,
         pmappings,
-        cur_keep_rates,
+        cur_stats,
     ) in parallel(
         calls,
         pbar=f"Generating pmappings" if print_progress or one_pbar_only else None,
     ):
         pmapping_groups[einsum_name].extend(new_pmapping_groups)
         pmapping_objects.setdefault(einsum_name, {}).update(pmappings)
-        keep_rates.extend(cur_keep_rates)
+        id2stats.update(cur_stats)
 
     grouped = {
         einsum_name: PmappingGroup.combine_combineable(
@@ -480,14 +466,11 @@ def make_pmappings(
         e: [j for jobs in v.values() for j in jobs] for e, v in einsum2jobs.items()
     }
 
-    # Propagate keep_rates from worker-side job copies back to original jobs
-    id2keep_rates = {jid: (kr, n, ne) for jid, kr, n, ne in keep_rates}
+    # Workers explore copies of the jobs; bring their stats back to the originals
     for jobs in return_jobs.values():
         for job in jobs:
-            assert job.job_id in id2keep_rates, f"Job {job.job_id} not found"
-            job.pmapping_keep_rates.update(id2keep_rates[job.job_id][0])
-            job.n_total_pmappings = id2keep_rates[job.job_id][1]
-            job.n_evaluated_pmappings = id2keep_rates[job.job_id][2]
+            assert job.job_id in id2stats, f"Job {job.job_id} not found"
+            job.stats = id2stats[job.job_id]
 
     return pmapping_groups, pmapping_objects, return_jobs
 
@@ -548,9 +531,12 @@ def _fill_jobs_with_memories_to_track(
         can_combine_multiple_runs,
         print_progress,
     )
+    tracking = TrackingConfig(
+        memories_track_all=memories_track_all,
+        memories_track_pmappings_only=memories_track_pmappings_only,
+        ignored_resources=ignored_resources,
+        components_track_latency=components_track_latency,
+    )
     for jobs in einsum2jobs_flattened.values():
         for j in jobs:
-            j.memories_track_all = memories_track_all
-            j.memories_track_pmappings_only = memories_track_pmappings_only
-            j.ignored_resources = ignored_resources
-            j.components_track_latency = components_track_latency
+            j.tracking = tracking

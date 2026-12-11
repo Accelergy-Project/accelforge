@@ -256,7 +256,7 @@ class NetworkAnalyzer:
         child_shape,
     ):
         """This function is called for every repeated shape."""
-        flattened_arch = self.info.job.flattened_arch
+        flattened_arch = self.info.job.ctx.flattened_arch
 
         for network, child_network_stats in child_result.network_stats.items():
             src_component = flattened_arch[network.source.level]
@@ -330,10 +330,12 @@ class NetworkAnalyzer:
     def _get_data_volume(self, network, child_shape):
         info = self.info
         einsum_name = self.einsum_name
-        flattened_arch = info.job.flattened_arch
+        flattened_arch = info.job.ctx.flattened_arch
         projection = info.einsum_tensor_to_projection[(einsum_name, network.tensor)]
         component_object = flattened_arch[network.component]
-        workload_bpv = info.job.einsum.tensor_accesses[network.tensor].bits_per_value
+        workload_bpv = info.job.ctx.einsum.tensor_accesses[
+            network.tensor
+        ].bits_per_value
         bits_per_value = component_object.bits_per_value.get(
             network.tensor, workload_bpv
         )
