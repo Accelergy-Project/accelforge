@@ -1,0 +1,109 @@
+# 16 TPUv4i chips in a 4x4 grid. Each chip is the single-chip TPUv4i from
+# tpu_v4i.yaml with its own HBM, and the chips talk over an inter-chip interconnect
+# (ICI). Set TOPOLOGY to pick the interconnect:
+# - mesh:       a 4x4 2D mesh. A transfer costs one hop per chip-to-chip link crossed.
+# - all_to_all: a switch (NVLink-like). Any chip reaches any other in one hop.
+#
+# Chip parameters: see tpu_v4i.yaml. ICI link bandwidth is 400 Gb/s per link (TPUv4i
+# paper); the per-bit link energy is an assumption typical of off-package SerDes.
+# Note that the real TPUv4i has only two ICI links, so a 4x4 mesh is hypothetical.
+
+{% set TOPOLOGY = TOPOLOGY | default("mesh") %}
+
+arch:
+  nodes:
+  # Logical home for the workload's inputs and weights before they are sharded across
+  # chips. Free, so that the costs are all from the chips themselves.
+  - !Memory
+    name: Host
+    size: inf
+    leak_power: 0
+    area: 0
+    actions:
+    - {name: read, energy: 0, throughput: inf, latency: 0}
+    - {name: write, energy: 0, throughput: inf, latency: 0}
+    tensors: {keep: ~Intermediates}
+
+  - !Array
+    name: Chips
+    spatial:
+    - {name: X, fanout: 4}
+    - {name: Y, fanout: 4}
+    nodes:
+    # One 8GB HBM per chip.
+    - !Memory
+      name: HBM
+      spatial:
+      - {name: X, fanout: 4}
+      - {name: Y, fanout: 4}
+      size: 1024*1024*1024*8*8 # 8GB
+      leak_power: 0
+      area: 0
+      actions:
+      - {name: read, energy: 7.03e-12, throughput: 8 * 614e9, latency: 0}
+      - {name: write, energy: 7.03e-12, throughput: 8 * 614e9, latency: 0}
+      tensors: {keep: ~Intermediates, may_keep: All}
+
+    # Inter-chip interconnect, carrying data between HBMs and the chips that use it.
+    - !Network
+      name: ICI
+      topology: {{TOPOLOGY}}
+      leak_power: 0
+      area: 0
+      actions:
+      - {name: hop, energy: 5e-12, throughput: 400e9, latency: 0}
+
+  # Below here is one TPUv4i chip, as in tpu_v4i.yaml.
+  - !Memory
+    name: GlobalBuffer
+    size: 1024*1024*128*8 # 128MB
+    separate_read_write_ports: True
+    leak_power: 0
+    area: 112e-6
+    actions:
+    - {name: read, energy: 1.88e-12, throughput: 8 * 2048e9, latency: 0}
+    - {name: write, energy: 2.36e-12, throughput: 8 * 1024e9, latency: 0}
+    tensors: {keep: ~HBM.tensors, may_keep: All}
+
+  - !Memory
+    name: LocalBuffer
+    spatial: [{name: Z, fanout: 4, may_reuse: Nothing, min_usage: 1}]
+    size: 1024*1024*4*8 # 4MB
+    leak_power: 0
+    area: 51e-6
+    actions:
+    - {name: read, energy: 0.249e-12, throughput: inf, latency: 0}
+    - {name: write, energy: 0.293e-12, throughput: inf, latency: 0}
+    tensors: {keep: input | output}
+
+  - !Compute
+    name: ScalarUnit
+    area: 8.7e-6
+    leak_power: 0
+    actions:
+    - {name: compute, energy: 0, throughput: 1.05e9 * 128, latency: 0}
+    enabled: len(All) == 2
+
+  - !Container
+    name: ProcessingElement
+    spatial:
+    - {name: reuse_input, fanout: 128, reuse: input, min_usage: 1}
+    - {name: reuse_output, fanout: 128, reuse: output, min_usage: 1}
+
+  - !Memory
+    name: Register
+    size: weight.bits_per_value if weight else 0
+    area: 8.5e-11
+    leak_power: 0
+    actions:
+    - {name: read, energy: 0, throughput: inf, latency: 0}
+    - {name: write, energy: 0, throughput: inf, latency: 0}
+    tensors: {keep: weight}
+
+  - !Compute
+    name: MAC
+    leak_power: 0
+    area: 8.5e-10
+    actions:
+    - {name: compute, energy: 0.084e-12, throughput: 1.05e9, latency: 0}
+    enabled: len(All) == 3
