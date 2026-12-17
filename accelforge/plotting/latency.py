@@ -86,7 +86,7 @@ def _latency_timeline(
     # Outermost-first architecture order, so lanes read top-down like the arch.
     arch_order = list(
         dict.fromkeys(
-            m.name for e in einsums for m in pmappings.einsum2jobs[e].flattened_arch
+            m.name for e in einsums for m in pmappings.einsum2jobs[e].ctx.flattened_arch
         )
     )
     # Port-split names like "GlobalBuffer (read)" sort by their base component.
